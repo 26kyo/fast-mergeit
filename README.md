@@ -17,20 +17,21 @@ A fast, zero-dependency, pure-Rust, **byte-for-byte compatible** replacement for
   - **Tier 2 (Compact Flat-Arena Index + Monotonic `.geno` Streaming)**: Handles arbitrary missing-SNP subsets and scrambled orders without loading full `.geno` matrices into RAM.
 - **Zero Runtime Dependencies**: Compiles as a single static `x86_64-unknown-linux-musl` binary runnable on older HPC clusters (e.g., CentOS 7 / glibc 2.17).
 
-## Latest evidence: real 21.66 M-SNP datasets (v0.1.0 + sort-key / gpos fix)
+## Latest evidence: real 21.66 M-SNP datasets (YuHe HPC)
 
-Measured on the YuHe HPC (Slurm `cn-long`, 2 CPUs, job 765352, `EIGENSTRAT` output, `--strandcheck NO`, static `x86_64-unknown-linux-musl` binary). Every output was compared with `cmp` against pre-existing reference outputs of the original chained `mergeit` runs: `.geno`, `.snp` and `.ind` are all byte-identical (`EXACT`).
+Measured on the YuHe HPC (Slurm `cn-long`, 2 CPUs, `EIGENSTRAT` output, `--strandcheck NO`, static `x86_64-unknown-linux-musl` binary) against the original 5-step chained AdmixTools `mergeit` logs (`merge.logfile1..5`, 5 parfiles, 11.7 GB pure intermediate files / 17.9 GB total intermediate outputs). Both `fast-mergeit` runs produced `cmp`-verified byte-identical (`EXACT`, 0 bytes difference across 14.68 GB of `.geno`/`.snp`/`.ind` outputs) results:
 
-| Workload | Input SNPs | Output SNPs × samples | Tier | Wall time | User / Sys CPU | Peak RAM | `.geno` size | vs reference |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 4-way aligned (replaces 3 chained `mergeit` steps) | 21,656,053 ×4 | 21,656,053 × 223 | Tier 1 | **65.8 s** | 53.4 s / 5.7 s | **10.4 MB** | 4.85 GB | EXACT |
-| 3-way subset, custom `_mod.snp` / `_pop.ind` (replaces 2 steps) | 21,656,042 / 21,655,918 / 21,656,053 | 21,655,918 × 327 | Tier 2 | **100.3 s** | 77.8 s / 12.0 s | **3.27 GB** | 7.10 GB | EXACT |
+| Workload | `AdmixTools mergeit` (5 steps) | `fast-mergeit` (Job 765352, latest `v0.1.0` + sort-key/gpos fix) | `fast-mergeit` (Job 765349, `v0.1.0`) | Speedup (latest / `v0.1.0`) | Peak RAM reduction | `cmp` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Test 1**: 4-way aligned (replaces `parfile1..3`)<br>21,656,053 SNPs × 223 samples (4.85 GB `.geno`) | 2,607.3 s CPU (43.5 min)<br>23.4 GB RAM | **65.8 s** wall (59.1 s CPU)<br>**10.4 MiB** (10,628 KB) | **57.0 s** wall (50.7 s CPU)<br>**10.4 MiB** (10,636 KB) | **39.6×** / **45.8×** | **~2,250×** | `EXACT` |
+| **Test 2**: 3-way subset, custom `_mod.snp` / `_pop.ind` (replaces `parfile4..5`)<br>21,655,918 SNPs × 327 samples (7.10 GB `.geno`) | 4,274.7 s CPU (71.2 min)<br>23.6 GB RAM | **100.3 s** wall (89.8 s CPU)<br>**3.12 GiB** (3,267,016 KB) | **85.1 s** wall (75.5 s CPU)<br>**3.12 GiB** (3,267,008 KB) | **42.6×** / **50.3×** | **~7.4×** | `EXACT` |
+| **Total (5 merges combined)** | **6,882.0 s** CPU (1 h 55 m)<br>5 parfiles + 11.7–17.9 GB intermediates | **166.1 s** wall (2 m 46 s)<br>0 parfiles + 0 intermediates | **142.0 s** wall (2 m 22 s)<br>0 parfiles + 0 intermediates | **41.4×** / **48.5×** | — | 14.68 GB `EXACT` |
 
 Notes:
 
-- Tier 1 stays at about 10 MB regardless of SNP count; Tier 2 memory grows with the number of SNPs (index plus per-SNP metadata), so it is the part with the most room left to optimise.
-- Wall times of repeated runs on the shared filesystem varied (an earlier run of the same test took 57 s / 85 s).
-- No wall-time or memory figures for the original `mergeit` on these two datasets are recorded here. The speed-up table below comes from the earlier 1.2 M-SNP benchmark.
+- Original `mergeit` timings are CPU seconds reported by `mergeit` (`365.81 + 565.74 + 1675.75` s and `1963.87 + 2310.78` s; peak memory from `calcmem`). `fast-mergeit` timings are `/usr/bin/time -v` wall clock (with user+sys CPU and max RSS in parentheses); speedup is `mergeit CPU / fast-mergeit wall`.
+- Job 765352 (latest build with the `isgdis` sort-key fix and Tier 1 `gpos` prescan) vs Job 765349 reflects shared-filesystem I/O variance plus the extra Tier 1 `.snp` prescan.
+- Tier 1 memory stays ~10.4 MiB regardless of SNP count; Tier 2 memory scales with SNP count (3.12 GiB at 21.66 M SNPs for index + per-SNP metadata), which remains the main optimisation target.
 
 ## Benchmark (1,227,869 SNPs × 252 Samples, earlier v0.1.0 measurement)
 
