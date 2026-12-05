@@ -15,7 +15,7 @@ A fast, zero-dependency, pure-Rust, **byte-for-byte compatible** replacement for
 - **Two-Tier Streaming Engine**:
   - **Tier 1 (O(1) RAM, ~50–80 MiB with 8 MiB I/O buffers)**: Lockstep streaming when all N datasets are sorted and SNP-aligned (zero-overhead row-0 alignment gate + buffer-peek `gpos` check).
   - **Tier 2 (Compact `u32` Arena + Tag-Filtered Index + Sequential Cursor)**: Handles arbitrary missing-SNP subsets and scrambled orders without loading full `.geno` matrices into RAM (peaks under ~1.7 GiB even at 21.66M SNPs).
-- **Zero Runtime Dependencies**: Compiles as a single static `x86_64-unknown-linux-musl` binary runnable on older HPC clusters (e.g., CentOS 7 / glibc 2.17).
+- **Zero Runtime Dependencies**: Compiles as a single `static-pie` `x86_64-unknown-linux-musl` ELF binary (no glibc or shared library dependencies; runs on CentOS 6 / 7 / 8+, Rocky/AlmaLinux, RHEL, Ubuntu, Debian, Alpine on `x86_64`, verified on CentOS 7 / glibc 2.17 HPC nodes).
 
 ## Latest evidence: 4 real species (20.9 GB verified, Linux HPC)
 
@@ -81,7 +81,7 @@ fast-mergeit -p mergeit.par
 
 ## Install / Download Pre-built Binary
 
-Download the standalone static Linux binary (~627 KB, zero runtime dependencies, works on CentOS 7 / glibc 2.17+) directly from [GitHub Releases (`v0.1.0-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.0-beta):
+Download the standalone static `x86_64` Linux binary (~627 KB, `static-pie` with zero glibc/shared-library dependencies; compatible with **CentOS 6 / 7 / 8+**, Rocky/AlmaLinux, RHEL 6+, Ubuntu, Debian, and Alpine on `x86_64`) directly from [GitHub Releases (`v0.1.0-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.0-beta):
 
 ```bash
 curl -L -o fast-mergeit https://github.com/26kyo/fast-mergeit/releases/download/v0.1.0-beta/fast-mergeit-x86_64-unknown-linux-musl

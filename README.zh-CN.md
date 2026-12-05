@@ -15,7 +15,7 @@
 - **两级流式引擎**：
   - **Tier 1（O(1) 内存，配 8 MiB I/O 缓冲约 50–80 MiB）**：所有数据集已排序且 SNP 对齐时的同步流式处理（零开销首行门禁 + 内存缓冲窥探 `gpos`）。
   - **Tier 2（紧凑 `u32` 内存池 + Tag 过滤哈希 + 顺序游标前瞻）**：处理 SNP 缺失子集与乱序，无需把完整 `.geno` 矩阵载入内存（2,166 万 SNP 下峰值约 1.61 GiB）。
-- **零运行时依赖**：可编译为单个静态 `x86_64-unknown-linux-musl` 二进制，在较老的 HPC 集群（如 CentOS 7 / glibc 2.17）上运行。
+- **零运行时依赖**：可编译为单个 `static-pie` `x86_64-unknown-linux-musl` ELF 二进制（不依赖系统 glibc 或任何动态库，可在 `x86_64` 架构的 **CentOS 6 / 7 / 8+**、Rocky/AlmaLinux、RHEL、Ubuntu、Debian、Alpine 等任意 Linux 发行版直接运行，已在 CentOS 7 / glibc 2.17 老集群实测通过）。
 
 ## 最新实测：4 物种真实数据集（20.9 GB 全量对拍，Linux HPC 集群）
 
@@ -81,7 +81,7 @@ fast-mergeit -p mergeit.par
 
 ## 直接下载静态二进制包（免编译）
 
-可直接在 [GitHub Releases (`v0.1.0-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.0-beta) 下载 627 KB 零依赖静态 Linux 二进制（兼容 CentOS 7 / glibc 2.17+）：
+可直接在 [GitHub Releases (`v0.1.0-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.0-beta) 下载 627 KB 静态 `x86_64` Linux 二进制包（`static-pie` 链接，**不依赖系统 glibc 版本**，开箱兼容 **CentOS 6 / 7 / 8+**、Rocky/AlmaLinux、RHEL 6+、Ubuntu、Debian、Alpine 等 `x86_64` 平台）：
 
 ```bash
 curl -L -o fast-mergeit https://github.com/26kyo/fast-mergeit/releases/download/v0.1.0-beta/fast-mergeit-x86_64-unknown-linux-musl
