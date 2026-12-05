@@ -184,9 +184,12 @@ fn parse_parfile(path: &Path) -> Result<MergeConfig, String> {
         Some(v) => parse_yes_no(v, "phasedmode")?,
         None => false,
     };
-    let mut malexhet = phasedmode;
-    if let Some(v) = kv.get("malexhet").or_else(|| kv.get("nomalexhet")) {
-        malexhet = parse_yes_no(v, "malexhet")?;
+    let mut malexhet = match kv.get("malexhet").or_else(|| kv.get("nomalexhet")) {
+        Some(v) => parse_yes_no(v, "malexhet")?,
+        None => false,
+    };
+    if phasedmode {
+        malexhet = true;
     }
     let allowdups = match kv.get("allowdups") {
         Some(v) => parse_yes_no(v, "allowdups")?,
@@ -482,7 +485,11 @@ fn parse_cli() -> Result<Option<MergeConfig>, String> {
     if polarmode {
         strandcheck = false;
     }
-    let malexhet = malexhet_opt.unwrap_or(phasedmode);
+    let malexhet = if phasedmode {
+        true
+    } else {
+        malexhet_opt.unwrap_or(false)
+    };
 
     Ok(Some(MergeConfig {
         inputs,

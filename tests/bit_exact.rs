@@ -1141,3 +1141,97 @@ fn real_species_patterns_chicken_donkey_horse() {
     assert!(String::from_utf8_lossy(&st_hrs.stdout).contains("tier1-lockstep"));
     assert_triplets_byte_equal(&oc_hrs, &or_hrs, "horse_mixed_gpos0_default_numchrom");
 }
+
+#[test]
+fn phasedmode_forces_malexhet_yes_on_x_chrom() {
+    let tmp = TempDir::new("phased_x_malexhet");
+    let d = tmp.path();
+
+    let snps = [
+        "rs_auto 1 0.001000 1000 A G",
+        "rs_x 23 0.002000 2000 C T",
+    ];
+    let p1 = write_ds(
+        d,
+        "p1",
+        &snps,
+        &["M1 M POP1", "F1 F POP1"],
+        &["01", "11"],
+    );
+    let p2 = write_ds(
+        d,
+        "p2",
+        &snps,
+        &["M2 M POP2", "F2 F POP2"],
+        &["10", "11"],
+    );
+
+    // 1) Parfile with phasedmode: YES and malexhet: NO keeps male X=1 (matches upstream mergeit.c)
+    let out_par = d.join("out_par");
+    let par_fast = make_par(
+        d,
+        "par_phased_no_malexhet",
+        &p1,
+        &p2,
+        &out_par,
+        "EIGENSTRAT",
+        &["phasedmode: YES", "malexhet: NO", "strandcheck: NO"],
+    );
+    run_mergeit_par(&fast_bin(), &par_fast, d);
+    let geno_par = fs::read_to_string(format!("{}.geno", out_par.display())).unwrap();
+    assert_eq!(geno_par, "0110\n1111\n");
+
+    if std::env::var_os("MERGEIT_ORACLE").is_some() {
+        let out_c = d.join("out_c");
+        let par_c = make_par(
+            d,
+            "par_oracle",
+            &p1,
+            &p2,
+            &out_c,
+            "EIGENSTRAT",
+            &["phasedmode: YES", "malexhet: NO", "strandcheck: NO"],
+        );
+        run_mergeit_par(&oracle_bin(), &par_c, d);
+        assert_triplets_byte_equal(&out_c, &out_par, "phasedmode YES + malexhet NO on X");
+    }
+
+    // 2) CLI with --phasedmode YES --malexhet NO also keeps male X=1
+    let out_cli = d.join("out_cli");
+    let st_cli = Command::new(fast_bin())
+        .args([
+            "--in",
+            &p1.to_string_lossy(),
+            &p2.to_string_lossy(),
+            "--out",
+            &out_cli.to_string_lossy(),
+            "--format",
+            "EIGENSTRAT",
+            "--phasedmode",
+            "YES",
+            "--malexhet",
+            "NO",
+            "--strandcheck",
+            "NO",
+        ])
+        .output()
+        .unwrap();
+    assert!(st_cli.status.success(), "{}", String::from_utf8_lossy(&st_cli.stderr));
+    let geno_cli = fs::read_to_string(format!("{}.geno", out_cli.display())).unwrap();
+    assert_eq!(geno_cli, "0110\n1111\n");
+
+    // 3) Control: phasedmode: NO + malexhet: NO masks male X=1 to 9
+    let out_ctrl = d.join("out_ctrl");
+    let par_ctrl = make_par(
+        d,
+        "par_ctrl",
+        &p1,
+        &p2,
+        &out_ctrl,
+        "EIGENSTRAT",
+        &["phasedmode: NO", "malexhet: NO", "strandcheck: NO"],
+    );
+    run_mergeit_par(&fast_bin(), &par_ctrl, d);
+    let geno_ctrl = fs::read_to_string(format!("{}.geno", out_ctrl.display())).unwrap();
+    assert_eq!(geno_ctrl, "0110\n9191\n");
+}

@@ -3,7 +3,7 @@
 **English** | [简体中文](README.zh-CN.md)
 
 > [!WARNING]
-> **Beta (`v0.1.0-beta`)**: Byte-exact parity with AdmixTools v7.0.2 `mergeit` is verified across 4 real empirical datasets (20.9 GB of `.geno`/`.snp`/`.ind` outputs) and 9 C-oracle stress suites (`tests/bit_exact.rs`, via `MERGEIT_ORACLE`). **Known boundary**: the `chr` prefix is tracked per SNP line in `fast-mergeit`, whereas C applies `chrmode` globally once seen in any input line. Please cross-check critical production runs against upstream `mergeit`.
+> **Beta (`v0.1.0-beta`)**: Byte-exact parity with AdmixTools v7.0.2 `mergeit` is verified across 4 real empirical datasets (20.9 GB of `.geno`/`.snp`/`.ind` outputs) and 9 C-oracle stress suites (`tests/bit_exact.rs`, via `MERGEIT_ORACLE`). **Known boundaries**: (1) the `chr` prefix is tracked per SNP line in `fast-mergeit`, whereas C applies `chrmode` globally once seen in any input line; (2) parfile `DIR:` macro substitutions (as well as `instem1:`/`instem2:`/`outstem:`) are not expanded—use explicit paths (or `prefix1:`/`prefix2:`/`outprefix:`). Please cross-check critical production runs against upstream `mergeit`.
 
 A fast, zero-dependency, pure-Rust, **byte-for-byte compatible** replacement for AdmixTools `mergeit` (v7.0.2 / `2710`) with single-pass N-way (`N >= 2`) merging and zero-parfile CLI support.
 
@@ -26,11 +26,11 @@ Measured on a Linux HPC cluster (Slurm, 2 CPUs, `EIGENSTRAT` output, `--strandch
 | **Donkey** `1,227,869 × 252` (`392 MB`) | 87.8 s wall (87.3 s CPU) / 1.40 GB | **2.25 s** (1.52 s CPU) / **48.2 MiB** | **39.1×** | **57.4×** | **28×** | `EXACT` |
 | **Horse** `3,021,627 × 459` (`1.58 GB`) | 387.2 s wall (386.1 s CPU) / 3.73 GB | **7.66 s** (5.32 s CPU) / **48.4 MiB** | **50.5×** | **72.6×** | **75×** | `.geno`/`.snp` `EXACT`* |
 | **Chicken** `4,539,099 × 868` (`4.23 GB`) | 1,073.0 s wall (1,072.2 s CPU) / 6.79 GB | **14.57 s** (9.09 s CPU) / **48.5 MiB** | **73.6×** | **118.0×** | **137×** | `EXACT` |
-| **Cattle 4-way aligned** `21,656,053 × 223` (`6.22 GB`) | 2,607.3 s CPU (3 steps) / 23.39 GB | **54.11 s** (47.66 s CPU) / **80.4 MiB** | **48.2×** | **54.7×** | **291×** | `EXACT` |
-| **Cattle 3-way subset** `21,655,918 × 327` (`8.47 GB`) | 4,274.7 s CPU (2 steps) / 23.58 GB | **49.01 s** (38.64 s CPU) / **1.61 GiB** | **87.2×** | **110.6×** | **14×** | `EXACT` |
-| **Total (5 workloads)** | **8,430.0 s (2 h 20 m)** + 17.9 GB intermediates | **127.6 s (2 m 08 s)** + 0 intermediates | **66.1×** | **82.5×** | — | 20.9 GB verified |
+| **Cattle 4-way aligned** `21,656,053 × 223` (`6.22 GB`) | 2,607.3 s CPU (3 steps) / 23.39 GB | **54.11 s** (47.66 s CPU) / **80.4 MiB** | — | **54.7×** | **291×** | `EXACT` |
+| **Cattle 3-way subset** `21,655,918 × 327` (`8.47 GB`) | 4,274.7 s CPU (2 steps) / 23.58 GB | **49.01 s** (38.64 s CPU) / **1.61 GiB** | — | **110.6×** | **14×** | `EXACT` |
+| **Total** | **1,548.0 s wall (3 runs) / 8,427.6 s CPU (5 runs)** + 17.9 GB intermediates | **24.48 s wall (3 runs) / 127.6 s wall & 102.23 s CPU (5 runs)** + 0 intermediates | **63.2×** | **82.4×** | — | 20.9 GB verified |
 
-\*On the Horse dataset, `.geno` and `.snp` are byte-identical (`EXACT`); the reference `.ind` had 5 population labels manually edited 4 minutes after the original `mergeit` run completed. Note also that the two 21.66 M-SNP cattle baselines are CPU seconds from `mergeit` logs (the donkey/horse/chicken baselines are `/usr/bin/time -v` wall and CPU seconds). On the chicken workload, `fast-mergeit` is I/O-bound (62% CPU, ~290 MB/s write throughput).
+\*On the Horse dataset, `.geno` and `.snp` are byte-identical (`EXACT`); the reference `.ind` had 5 population labels manually edited 4 minutes after the original `mergeit` run completed. The two 21.66 M-SNP cattle baselines are CPU seconds from `mergeit` logs (donkey/horse/chicken baselines are `/usr/bin/time -v` wall and CPU seconds); therefore, `Total` Wall speedup (**63.2×**, `1,548.0 s / 24.48 s`) compares only the 3 workloads with wall timings on both sides, while `Total` CPU speedup (**82.4×**, `8,427.6 s / 102.23 s`) covers all 5 workloads. On the chicken workload, `fast-mergeit` is I/O-bound (62% CPU, ~290 MB/s write throughput).
 
 ## Benchmark (1,227,869 SNPs × 252 Samples, earlier v0.1.0 measurement)
 
