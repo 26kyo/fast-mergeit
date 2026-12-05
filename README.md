@@ -3,7 +3,7 @@
 **English** | [简体中文](README.zh-CN.md)
 
 > [!WARNING]
-> **Not yet stable (实验阶段，尚未稳定).** Byte-exact parity with AdmixTools `mergeit` is only verified by the oracle tests in `tests/bit_exact.rs` (set `MERGEIT_ORACLE` to a compiled `mergeit`). Known gap: the `chr` prefix is tracked per SNP line, whereas C applies it globally. Cross-check important results against upstream `mergeit` before relying on them.
+> **Beta (`v0.1.0-beta`)**: Byte-exact parity with AdmixTools v7.0.2 `mergeit` is verified across 4 real empirical datasets (20.9 GB of `.geno`/`.snp`/`.ind` outputs) and 9 C-oracle stress suites (`tests/bit_exact.rs`, via `MERGEIT_ORACLE`). **Known boundary**: the `chr` prefix is tracked per SNP line in `fast-mergeit`, whereas C applies `chrmode` globally once seen in any input line. Please cross-check critical production runs against upstream `mergeit`.
 
 A fast, zero-dependency, pure-Rust, **byte-for-byte compatible** replacement for AdmixTools `mergeit` (v7.0.2 / `2710`) with single-pass N-way (`N >= 2`) merging and zero-parfile CLI support.
 
@@ -17,9 +17,9 @@ A fast, zero-dependency, pure-Rust, **byte-for-byte compatible** replacement for
   - **Tier 2 (Compact `u32` Arena + Tag-Filtered Index + Sequential Cursor)**: Handles arbitrary missing-SNP subsets and scrambled orders without loading full `.geno` matrices into RAM (peaks under ~1.7 GiB even at 21.66M SNPs).
 - **Zero Runtime Dependencies**: Compiles as a single static `x86_64-unknown-linux-musl` binary runnable on older HPC clusters (e.g., CentOS 7 / glibc 2.17).
 
-## Latest evidence: 4 real species (20.9 GB verified, YuHe HPC)
+## Latest evidence: 4 real species (20.9 GB verified, Linux HPC)
 
-Measured on the YuHe HPC (Slurm `cn-long`, 2 CPUs, job 765486, `EIGENSTRAT` output, `--strandcheck NO`, static `x86_64-unknown-linux-musl` binary) against upstream AdmixTools v7.0.2 `mergeit` across 4 real datasets (donkey, horse, chicken, cattle/tau). All 5 `.geno` (~18 GB) and `.snp` (~3.3 GB) outputs passed `cmp` with **0 bytes difference (`EXACT`)**:
+Measured on a Linux HPC cluster (Slurm, 2 CPUs, `EIGENSTRAT` output, `--strandcheck NO`, static `x86_64-unknown-linux-musl` binary) against upstream AdmixTools v7.0.2 `mergeit` across 4 empirical datasets (donkey, horse, chicken, cattle). All 5 `.geno` (~18 GB) and `.snp` (~3.3 GB) outputs passed `cmp` with **0 bytes difference (`EXACT`)**:
 
 | Workload (SNPs × samples / output size) | `AdmixTools mergeit` | `fast-mergeit` (latest) | Wall speedup | CPU speedup | Peak RAM reduction | `cmp` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -40,7 +40,7 @@ Measured locally comparing compiled upstream `AdmixTools v7.0.2 mergeit` vs stat
 | :--- | :---: | :---: | :---: | :---: |
 | 2-way `EIGENSTRAT` (Tier 1 aligned) | 26.99 s / 1.33 GB | **1.29 s / 6.6 MB** | **20.9×** | **206×** |
 | 2-way `PACKEDANCESTRYMAP` (Tier 1 aligned) | 16.44 s / 1.33 GB | **1.46 s / 6.4 MB** | **11.3×** | **214×** |
-| 3-way `EIGENSTRAT` (207+31+14, Tier 1) | 49.58 s (2 steps) / 1.33 GB | **1.80 s / 8.5 MB** | **27.5×** | **160×** |
+| 3-way `EIGENSTRAT` (252 samples, Tier 1) | 49.58 s (2 steps) / 1.33 GB | **1.80 s / 8.5 MB** | **27.5×** | **160×** |
 | 2-way subset (122 missing SNPs, Tier 2) | 20.96 s / 1.38 GB | **4.02 s / 266 MB** | **5.2×** | **5.3×** |
 | 3-way unsorted `.snp` (2 steps vs 1 pass, Tier 2) | 45.51 s / 1.33 GB | **8.90 s / 272 MB** | **5.1×** | **5.0×** |
 
@@ -79,10 +79,23 @@ fast-mergeit --in-list datasets.txt --ind1 custom_panel.ind --out merged --numch
 fast-mergeit -p mergeit.par
 ```
 
-## Build (Static Linux Binary)
+## Install / Download Pre-built Binary
+
+Download the standalone static Linux binary (~627 KB, zero runtime dependencies, works on CentOS 7 / glibc 2.17+) directly from [GitHub Releases (`v0.1.0-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.0-beta):
+
+```bash
+curl -L -o fast-mergeit https://github.com/26kyo/fast-mergeit/releases/download/v0.1.0-beta/fast-mergeit-x86_64-unknown-linux-musl
+chmod +x fast-mergeit
+```
+
+## Build from Source (Static Linux Binary)
 
 ```bash
 cargo build --release --target x86_64-unknown-linux-musl
 ```
 
 Binary output: `target/x86_64-unknown-linux-musl/release/fast-mergeit`.
+
+## License
+
+Licensed under the [MIT License](LICENSE).

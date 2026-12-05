@@ -3,7 +3,7 @@
 [English](README.md) | **简体中文**
 
 > [!WARNING]
-> **尚未稳定（实验阶段）。** 与 AdmixTools `mergeit` 的逐字节一致性，目前仅由 `tests/bit_exact.rs` 中的 oracle 测试验证（用 `MERGEIT_ORACLE` 指向已编译的 `mergeit`）。已知差异：`chr` 前缀在本工具中按 SNP 行单独记录，而 C 版本是全局生效。重要结果请先与上游 `mergeit` 交叉核对。
+> **Beta 阶段（`v0.1.0-beta`）**：已通过 4 物种真实数据集（共 20.9 GB `.geno`/`.snp`/`.ind` 产物）及 9 组 C-oracle 压力测试（`tests/bit_exact.rs`，需设置 `MERGEIT_ORACLE`）验证与 AdmixTools v7.0.2 `mergeit` 逐字节一致。**已知差异**：`chr` 前缀在本工具中按 SNP 行单独记录，而原版 C 实现一旦任意输入行出现 `chr` 会全局生效。关键分析建议仍与上游 `mergeit` 交叉核对。
 
 快速、零依赖、纯 Rust、**逐字节兼容**的 AdmixTools `mergeit`（v7.0.2 / `2710`）替代品，支持单次遍历 N 路（`N >= 2`）合并，也支持无需 parfile 的命令行用法。
 
@@ -17,9 +17,9 @@
   - **Tier 2（紧凑 `u32` 内存池 + Tag 过滤哈希 + 顺序游标前瞻）**：处理 SNP 缺失子集与乱序，无需把完整 `.geno` 矩阵载入内存（2,166 万 SNP 下峰值约 1.61 GiB）。
 - **零运行时依赖**：可编译为单个静态 `x86_64-unknown-linux-musl` 二进制，在较老的 HPC 集群（如 CentOS 7 / glibc 2.17）上运行。
 
-## 最新实测：4 物种真实数据集（20.9 GB 全量对拍，YuHe 集群）
+## 最新实测：4 物种真实数据集（20.9 GB 全量对拍，Linux HPC 集群）
 
-测于 YuHe 集群（Slurm `cn-long`，2 CPU，作业 765486，`EIGENSTRAT` 输出，`--strandcheck NO`，静态 `x86_64-unknown-linux-musl` 二进制），对照原版 AdmixTools v7.0.2 `mergeit` 在驴、马、鸡、牛（4 组真实项目数据）上的跑测记录。全部 5 组 `.geno`（~18 GB）与 `.snp`（~3.3 GB）产物经 `cmp` 验证 **0 字节差异（`EXACT`）**：
+测于 Linux HPC 集群（Slurm，2 CPU，`EIGENSTRAT` 输出，`--strandcheck NO`，静态 `x86_64-unknown-linux-musl` 二进制），对照原版 AdmixTools v7.0.2 `mergeit` 在驴、马、鸡、牛（4 组真实项目数据）上的跑测记录。全部 5 组 `.geno`（~18 GB）与 `.snp`（~3.3 GB）产物经 `cmp` 验证 **0 字节差异（`EXACT`）**：
 
 | 测试项（SNP × 样本 / 产物大小） | 原版 `mergeit`（C `-O2`） | `fast-mergeit`（最新版） | 墙钟提速 | 纯 CPU 提速 | 峰值内存降低 | `cmp` 对拍 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -40,7 +40,7 @@
 | :--- | :---: | :---: | :---: | :---: |
 | 2 路 `EIGENSTRAT`（Tier 1 对齐） | 26.99 s / 1.33 GB | **1.29 s / 6.6 MB** | **20.9×** | **206×** |
 | 2 路 `PACKEDANCESTRYMAP`（Tier 1 对齐） | 16.44 s / 1.33 GB | **1.46 s / 6.4 MB** | **11.3×** | **214×** |
-| 3 路 `EIGENSTRAT`（207+31+14，Tier 1） | 49.58 s（2 步）/ 1.33 GB | **1.80 s / 8.5 MB** | **27.5×** | **160×** |
+| 3 路 `EIGENSTRAT`（252 样本，Tier 1） | 49.58 s（2 步）/ 1.33 GB | **1.80 s / 8.5 MB** | **27.5×** | **160×** |
 | 2 路子集（缺 122 个 SNP，Tier 2） | 20.96 s / 1.38 GB | **4.02 s / 266 MB** | **5.2×** | **5.3×** |
 | 3 路 `.snp` 乱序（2 步 vs 1 次遍历，Tier 2） | 45.51 s / 1.33 GB | **8.90 s / 272 MB** | **5.1×** | **5.0×** |
 
@@ -79,7 +79,16 @@ fast-mergeit --in-list datasets.txt --ind1 custom_panel.ind --out merged --numch
 fast-mergeit -p mergeit.par
 ```
 
-## 编译（静态 Linux 二进制）
+## 直接下载静态二进制包（免编译）
+
+可直接在 [GitHub Releases (`v0.1.0-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.0-beta) 下载 627 KB 零依赖静态 Linux 二进制（兼容 CentOS 7 / glibc 2.17+）：
+
+```bash
+curl -L -o fast-mergeit https://github.com/26kyo/fast-mergeit/releases/download/v0.1.0-beta/fast-mergeit-x86_64-unknown-linux-musl
+chmod +x fast-mergeit
+```
+
+## 从源码编译（静态 Linux 二进制）
 
 ```bash
 cargo build --release --target x86_64-unknown-linux-musl
@@ -92,3 +101,7 @@ cargo build --release --target x86_64-unknown-linux-musl
 ```bash
 MERGEIT_ORACLE=/path/to/AdmixTools/mergeit cargo test --release
 ```
+
+## 开源协议
+
+基于 [MIT License](LICENSE) 开源。

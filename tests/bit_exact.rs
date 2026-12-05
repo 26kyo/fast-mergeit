@@ -304,7 +304,7 @@ fn four_way_single_pass_matches_chained_mergeit() {
         &["S1 M P1", "S2 F P1"],
         &["01", "29", "10", "22", "02"],
     );
-    // Custom _mod.snp and _pop.ind names for ds2 (like liuxm's parfiles!)
+    // Custom _mod.snp and _pop.ind names for ds2
     fs::write(
         d.join("ds2_mod.snp"),
         "snp5 3 0.005 500 C A\nsnp3 2 0.003 300 G A\nsnp2 1 0.002 200 T C\nsnp1 1 0.001 100 A G\n",

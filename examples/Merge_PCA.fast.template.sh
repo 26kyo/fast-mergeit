@@ -1,10 +1,8 @@
 #!/bin/bash
 #SBATCH -J MergeSmartPCA
-#SBATCH -p cn-long
-#SBATCH -A cna
+#SBATCH -p compute
 #SBATCH -N 1
 #SBATCH -c 4
-#SBATCH --exclude=io01
 #SBATCH --no-requeue
 #SBATCH -o MergeSmartPCA.%j.out
 #SBATCH -e MergeSmartPCA.%j.err
@@ -12,8 +10,8 @@
 # ===== Configuration =====
 # Accepts 2 or more prefixes, file paths, or comma-triples (<geno>,<snp>,<ind>)
 PREFIXES=(
-    "/data1/user/sunld/4.Donkey/2.SNP/1.Panel/3.Bi_TV_MAF_LD/domestic_207_TV_MAF01_geno01_LD"
-    "/data1/user/sunld/4.Donkey/2.SNP/3.PCA/11.Mod207_Auto_Bi_TV_MAF_geno_LD_My18_Pub31_AllPseudo/1.CallPseudo/Result_All45_TV/All45_TV"
+    "/path/to/reference_panel"
+    "/path/to/ancient_samples"
 )
 IND1=""                      # optional override .ind for first dataset; empty uses ${PREFIXES[0]}.ind
 OUTPUT_NAME="Merged_PCA"
@@ -21,9 +19,9 @@ OUTPUT_FORMAT="PACKEDANCESTRYMAP"
 CHRNUM="30"
 NUMOUTEVEC="10"
 STRANDCHECK="NO"
-PROJECT_POPS=("CN_Dalete" "CN_Mazongshan" "CN_Kuiyu" "CN_PanJZ" "IR_ShahrIQumis" "IR_Chalow" "IR_DoshanTepe" "TR_Acemhoyuk" "TR_Yenikapi" "FR_Boinville" "FR_Marseille" "IT_Tarquinia" "IT_Fiumarella" "IL_Nizzana" "PT_Albufeira")
-FAST_MERGEIT="/data1/user/sunld/bin/fast-mergeit/fast-mergeit"
-SMARTPCA="/data1/apps/EIG/EIG-7.2.1/bin/smartpca"
+PROJECT_POPS=("Ancient_Pop1" "Ancient_Pop2")
+FAST_MERGEIT="fast-mergeit"
+SMARTPCA="smartpca"
 
 set -euo pipefail
 export LC_ALL=C
