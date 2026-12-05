@@ -22,7 +22,7 @@ CHRNUM="30"
 NUMOUTEVEC="10"
 STRANDCHECK="NO"
 PROJECT_POPS=("CN_Dalete" "CN_Mazongshan" "CN_Kuiyu" "CN_PanJZ" "IR_ShahrIQumis" "IR_Chalow" "IR_DoshanTepe" "TR_Acemhoyuk" "TR_Yenikapi" "FR_Boinville" "FR_Marseille" "IT_Tarquinia" "IT_Fiumarella" "IL_Nizzana" "PT_Albufeira")
-FAST_MERGEIT="/data1/user/sunld/bin/merge_rust/fast-mergeit"
+FAST_MERGEIT="/data1/user/sunld/bin/fast-mergeit/fast-mergeit"
 SMARTPCA="/data1/apps/EIG/EIG-7.2.1/bin/smartpca"
 
 set -euo pipefail
