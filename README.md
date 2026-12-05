@@ -3,7 +3,7 @@
 **English** | [简体中文](README.zh-CN.md)
 
 > [!WARNING]
-> **Beta (`v0.1.0-beta`)**: Byte-exact parity with AdmixTools v7.0.2 `mergeit` is verified across 4 real empirical datasets (20.9 GB of `.geno`/`.snp`/`.ind` outputs) and 9 C-oracle stress suites (`tests/bit_exact.rs`, via `MERGEIT_ORACLE`). **Known boundaries**: (1) the `chr` prefix is tracked per SNP line in `fast-mergeit`, whereas C applies `chrmode` globally once seen in any input line; (2) parfile `DIR:` macro substitutions (as well as `instem1:`/`instem2:`/`outstem:`) are not expanded—use explicit paths (or `prefix1:`/`prefix2:`/`outprefix:`). Please cross-check critical production runs against upstream `mergeit`.
+> **Beta (`v0.1.1-beta`)**: Byte-exact parity with AdmixTools v7.0.2 `mergeit` is verified across 4 real empirical datasets (20.9 GB of `.geno`/`.snp`/`.ind` outputs) and 9 C-oracle stress suites (`tests/bit_exact.rs`, via `MERGEIT_ORACLE`). **Known boundaries**: (1) the `chr` prefix is tracked per SNP line in `fast-mergeit`, whereas C applies `chrmode` globally once seen in any input line; (2) parfile `DIR:` macro substitutions (as well as `instem1:`/`instem2:`/`outstem:`) are not expanded—use explicit paths (or `prefix1:`/`prefix2:`/`outprefix:`). Please cross-check critical production runs against upstream `mergeit`.
 
 A fast, zero-dependency, pure-Rust, **byte-for-byte compatible** replacement for AdmixTools `mergeit` (v7.0.2 / `2710`) with single-pass N-way (`N >= 2`) merging and zero-parfile CLI support.
 
@@ -81,10 +81,10 @@ fast-mergeit -p mergeit.par
 
 ## Install / Download Pre-built Binary
 
-Download the standalone static `x86_64` Linux binary (~627 KB, `static-pie` with zero glibc/shared-library dependencies; compatible with **CentOS 6 / 7 / 8+**, Rocky/AlmaLinux, RHEL 6+, Ubuntu, Debian, and Alpine on `x86_64`) directly from [GitHub Releases (`v0.1.0-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.0-beta):
+Download the standalone static `x86_64` Linux binary (~613 KB, `static-pie` with zero glibc/shared-library dependencies; compatible with **CentOS 6 / 7 / 8+**, Rocky/AlmaLinux, RHEL 6+, Ubuntu, Debian, and Alpine on `x86_64`) directly from [GitHub Releases (`v0.1.1-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.1-beta):
 
 ```bash
-curl -L -o fast-mergeit https://github.com/26kyo/fast-mergeit/releases/download/v0.1.0-beta/fast-mergeit-x86_64-unknown-linux-musl
+curl -L -o fast-mergeit https://github.com/26kyo/fast-mergeit/releases/download/v0.1.1-beta/fast-mergeit-x86_64-unknown-linux-musl
 chmod +x fast-mergeit
 ```
 

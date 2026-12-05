@@ -3,7 +3,7 @@
 [English](README.md) | **简体中文**
 
 > [!WARNING]
-> **Beta 阶段（`v0.1.0-beta`）**：已通过 4 物种真实数据集（共 20.9 GB `.geno`/`.snp`/`.ind` 产物）及 9 组 C-oracle 压力测试（`tests/bit_exact.rs`，需设置 `MERGEIT_ORACLE`）验证与 AdmixTools v7.0.2 `mergeit` 逐字节一致。**已知边界**：（1）`chr` 前缀在本工具中按 SNP 行单独记录，而原版 C 实现一旦任意输入行出现 `chr` 会全局生效；（2）`parfile` 不展开 `DIR:` 宏路径替换（亦不支持 `instem1:`/`instem2:`/`outstem:`），请改用显式路径（或 `prefix1:`/`prefix2:`/`outprefix:`）。关键分析建议仍与上游 `mergeit` 交叉核对。
+> **Beta 阶段（`v0.1.1-beta`）**：已通过 4 物种真实数据集（共 20.9 GB `.geno`/`.snp`/`.ind` 产物）及 9 组 C-oracle 压力测试（`tests/bit_exact.rs`，需设置 `MERGEIT_ORACLE`）验证与 AdmixTools v7.0.2 `mergeit` 逐字节一致。**已知边界**：（1）`chr` 前缀在本工具中按 SNP 行单独记录，而原版 C 实现一旦任意输入行出现 `chr` 会全局生效；（2）`parfile` 不展开 `DIR:` 宏路径替换（亦不支持 `instem1:`/`instem2:`/`outstem:`），请改用显式路径（或 `prefix1:`/`prefix2:`/`outprefix:`）。关键分析建议仍与上游 `mergeit` 交叉核对。
 
 快速、零依赖、纯 Rust、**逐字节兼容**的 AdmixTools `mergeit`（v7.0.2 / `2710`）替代品，支持单次遍历 N 路（`N >= 2`）合并，也支持无需 parfile 的命令行用法。
 
@@ -81,10 +81,10 @@ fast-mergeit -p mergeit.par
 
 ## 直接下载静态二进制包（免编译）
 
-可直接在 [GitHub Releases (`v0.1.0-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.0-beta) 下载 627 KB 静态 `x86_64` Linux 二进制包（`static-pie` 链接，**不依赖系统 glibc 版本**，开箱兼容 **CentOS 6 / 7 / 8+**、Rocky/AlmaLinux、RHEL 6+、Ubuntu、Debian、Alpine 等 `x86_64` 平台）：
+可直接在 [GitHub Releases (`v0.1.1-beta`)](https://github.com/26kyo/fast-mergeit/releases/tag/v0.1.1-beta) 下载 ~613 KB 静态 `x86_64` Linux 二进制包（`static-pie` 链接，**不依赖系统 glibc 版本**，开箱兼容 **CentOS 6 / 7 / 8+**、Rocky/AlmaLinux、RHEL 6+、Ubuntu、Debian、Alpine 等 `x86_64` 平台）：
 
 ```bash
-curl -L -o fast-mergeit https://github.com/26kyo/fast-mergeit/releases/download/v0.1.0-beta/fast-mergeit-x86_64-unknown-linux-musl
+curl -L -o fast-mergeit https://github.com/26kyo/fast-mergeit/releases/download/v0.1.1-beta/fast-mergeit-x86_64-unknown-linux-musl
 chmod +x fast-mergeit
 ```
 

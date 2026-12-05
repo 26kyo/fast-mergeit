@@ -1,6 +1,6 @@
 [package]
 name = "fast-mergeit"
-version = "0.1.0"
+version = "0.1.1-beta"
 edition = "2021"
 description = "Fast, zero-dependency, bit-accurate Rust replacement for AdmixTools mergeit with N-way EIGENSTRAT/PACKEDANCESTRYMAP merging"
 license = "MIT"
