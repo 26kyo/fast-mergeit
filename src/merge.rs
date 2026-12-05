@@ -3,15 +3,19 @@
 
 use crate::checkmatch::{checkmatch, flip_geno, MatchHistogram};
 use crate::eig::{
-    check_x_val, is_packed_file, load_indivs, load_snps_full, packed_rlen, parse_snp_line,
-    scan_gpos, snp_sort_key, write_ind_file, write_snp_line, DatasetSpec, GenoReader, GenoRow,
-    GenoWriter, Indiv, OutputFormat, SnpLine, IO_BUF_SIZE,
+    append_ascii_to_ascii, append_packed_to_ascii, buf_has_nonzero_gpos, check_x_val,
+    is_all_zero_gpos, is_packed_file, load_indivs, nnint, pack_ascii_bytes, pack_packed_bytes,
+    packed_rlen, parse_snp_bytes, snp_sort_key_fields, write_ind_file, write_snp_record,
+    DatasetSpec, GenoReader, GenoRow, GenoWriter, Indiv, OutputFormat, RawSnp, GDISMUL, IO_BUF_SIZE,
 };
 use crate::hash::{hash_step, hasharr, IdIndex, SnpIdArena};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
+
+const FLIP_BIT: u32 = 0x8000_0000;
+const ROW_MASK: u32 = 0x7FFF_FFFF;
 
 #[derive(Debug, Clone)]
 pub struct MergeConfig {
@@ -51,6 +55,8 @@ struct PreparedIndivs {
     raw_per_ds: Vec<Vec<Indiv>>,
     kept: Vec<KeptIndiv>,
     kept_per_ds: Vec<Vec<(usize, u8)>>, // (local_idx, gender)
+    ds_no_ignore: Vec<bool>,
+    ds_male_positions: Vec<Vec<usize>>,
     all_inputs_no_ignore: bool,
     has_males: bool,
     ihash: i32,
@@ -62,6 +68,8 @@ fn prepare_indivs(cfg: &MergeConfig) -> Result<PreparedIndivs, String> {
     let mut seen_active: HashSet<String> = HashSet::new();
     let mut kept = Vec::new();
     let mut kept_per_ds = vec![Vec::new(); n_ds];
+    let mut ds_no_ignore = vec![true; n_ds];
+    let mut ds_male_positions = vec![Vec::new(); n_ds];
     let mut all_inputs_no_ignore = true;
     let mut has_males = false;
 
@@ -80,6 +88,7 @@ fn prepare_indivs(cfg: &MergeConfig) -> Result<PreparedIndivs, String> {
                 seen_active.insert(ind.id.clone());
                 if ind.gender == b'M' {
                     has_males = true;
+                    ds_male_positions[ds_idx].push(kept_per_ds[ds_idx].len());
                 }
                 kept.push(KeptIndiv {
                     dataset_idx: ds_idx,
@@ -87,6 +96,7 @@ fn prepare_indivs(cfg: &MergeConfig) -> Result<PreparedIndivs, String> {
                 });
                 kept_per_ds[ds_idx].push((local_idx, ind.gender));
             } else {
+                ds_no_ignore[ds_idx] = false;
                 all_inputs_no_ignore = false;
             }
         }
@@ -104,6 +114,8 @@ fn prepare_indivs(cfg: &MergeConfig) -> Result<PreparedIndivs, String> {
         raw_per_ds,
         kept,
         kept_per_ds,
+        ds_no_ignore,
+        ds_male_positions,
         all_inputs_no_ignore,
         has_males,
         ihash,
@@ -116,10 +128,8 @@ pub fn merge_datasets(cfg: &MergeConfig) -> Result<MergeStats, String> {
     }
     let inds = prepare_indivs(cfg)?;
 
-    if cfg.xchrom.is_none() {
-        if let Some(stats) = try_tier1_lockstep(cfg, &inds)? {
-            return Ok(stats);
-        }
+    if let Some(stats) = try_tier1_lockstep(cfg, &inds)? {
+        return Ok(stats);
     }
 
     run_tier2_indexed(cfg, &inds)
@@ -157,60 +167,226 @@ fn read_packed_header(path: &PathBuf, nind: usize) -> Result<Option<PackedHeader
 }
 
 #[inline]
-fn next_snp_record<R: BufRead>(
+fn next_raw_snp<'a, R: BufRead>(
     reader: &mut R,
-    buf: &mut String,
+    buf: &'a mut Vec<u8>,
     numchrom: i32,
-    row_counter: &mut usize,
-) -> Result<Option<SnpLine>, String> {
+) -> Result<Option<RawSnp<'a>>, String> {
     loop {
         buf.clear();
         let n = reader
-            .read_line(buf)
+            .read_until(b'\n', buf)
             .map_err(|e| format!("snp read error: {e}"))?;
         if n == 0 {
             return Ok(None);
         }
-        if let Some(snp) = parse_snp_line(buf, numchrom, *row_counter)? {
-            *row_counter += 1;
-            return Ok(Some(snp));
+        // Check first non-blank line; parse_snp_bytes borrows from `buf`.
+        // Use a local check on slice before returning to satisfy the borrow checker.
+        let has_snp = parse_snp_bytes(buf, numchrom)?.is_some();
+        if has_snp {
+            return parse_snp_bytes(buf, numchrom);
         }
     }
 }
 
+#[inline]
+fn emit_row_to_ascii(
+    row: &GenoRow<'_>,
+    ds_no_ignore: bool,
+    kept_inds: &[(usize, u8)],
+    male_positions: &[usize],
+    chrom: i32,
+    numchrom: i32,
+    malexhet: bool,
+    need_x: bool,
+    flip: bool,
+    phasedmode: bool,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    // Match AdmixTools mcio.c: ineigenstrat masks male X hets; inpack does not (cupt->gtypes == NULL).
+    let need_x = need_x && matches!(row, GenoRow::Ascii(_));
+    if ds_no_ignore && (!flip || !phasedmode) && (!need_x || !phasedmode) {
+        let nind_ds = kept_inds.len();
+        match row {
+            GenoRow::Packed { bytes, .. } => {
+                append_packed_to_ascii(bytes, nind_ds, flip, out);
+                return Ok(());
+            }
+            GenoRow::Ascii(ascii) => {
+                append_ascii_to_ascii(ascii, nind_ds, flip, male_positions, need_x, out);
+                return Ok(());
+            }
+            GenoRow::AllMissing { .. } => {
+                out.resize(out.len() + nind_ds, b'9');
+                return Ok(());
+            }
+        }
+    }
+
+    for &(local_idx, gender) in kept_inds {
+        let mut g = row.get(local_idx);
+        if need_x {
+            g = check_x_val(chrom, numchrom, gender, g, malexhet);
+        }
+        if flip {
+            g = flip_geno(g, phasedmode)?;
+        }
+        out.push(match g {
+            0 => b'0',
+            1 => b'1',
+            2 => b'2',
+            _ => b'9',
+        });
+    }
+    Ok(())
+}
+
+#[inline]
+fn emit_row_to_packed(
+    row: &GenoRow<'_>,
+    ds_no_ignore: bool,
+    kept_inds: &[(usize, u8)],
+    chrom: i32,
+    numchrom: i32,
+    malexhet: bool,
+    need_x: bool,
+    flip: bool,
+    phasedmode: bool,
+    row_buf: &mut [u8],
+    out_pos: &mut usize,
+) -> Result<(), String> {
+    // Match AdmixTools mcio.c: ineigenstrat masks male X hets; inpack does not (cupt->gtypes == NULL).
+    let need_x = need_x && matches!(row, GenoRow::Ascii(_));
+    if ds_no_ignore && !need_x && (!flip || !phasedmode) {
+        let nind_ds = kept_inds.len();
+        match row {
+            GenoRow::Packed { bytes, .. } => {
+                pack_packed_bytes(bytes, nind_ds, flip, row_buf, out_pos);
+                return Ok(());
+            }
+            GenoRow::Ascii(ascii) => {
+                pack_ascii_bytes(ascii, nind_ds, flip, row_buf, out_pos);
+                return Ok(());
+            }
+            GenoRow::AllMissing { .. } => {
+                for _ in 0..nind_ds {
+                    let p = *out_pos;
+                    row_buf[p >> 2] |= 3 << ((3 - (p & 3)) << 1);
+                    *out_pos = p + 1;
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    for &(local_idx, gender) in kept_inds {
+        let mut g = row.get(local_idx);
+        if need_x {
+            g = check_x_val(chrom, numchrom, gender, g, malexhet);
+        }
+        if flip {
+            g = flip_geno(g, phasedmode)?;
+        }
+        let p = *out_pos;
+        row_buf[p >> 2] |= g << ((3 - (p & 3)) << 1);
+        *out_pos = p + 1;
+    }
+    Ok(())
+}
+
+/// Owned snapshot of P1's current row in Tier 1 so `line_bufs` can stay independent.
+struct Tier1Snp0 {
+    id: [u8; 40],
+    id_len: u8,
+    chrom: i32,
+    chrmode: bool,
+    genpos: f64,
+    physpos: i64,
+    alleles: [u8; 2],
+    ignore: bool,
+}
+
+impl Tier1Snp0 {
+    #[inline]
+    fn from_raw(s: RawSnp<'_>) -> Self {
+        let mut id = [0u8; 40];
+        let len = s.id.len();
+        id[..len].copy_from_slice(s.id);
+        Self {
+            id,
+            id_len: len as u8,
+            chrom: s.chrom,
+            chrmode: s.chrmode,
+            genpos: s.genpos,
+            physpos: s.physpos,
+            alleles: s.alleles,
+            ignore: s.ignore,
+        }
+    }
+
+    #[inline]
+    fn id_bytes(&self) -> &[u8] {
+        &self.id[..self.id_len as usize]
+    }
+}
+
 /// Tier 1: O(1)-RAM lockstep streaming fast path when all N inputs are row-aligned and sorted.
-/// Returns `Ok(None)` cleanly without side effects (Tier 2 overwrites output files).
+/// Checks SNP #1 alignment BEFORE any full-file scan or output creation so Tier 2 fallback is <1 ms.
 fn try_tier1_lockstep(
     cfg: &MergeConfig,
     inds: &PreparedIndivs,
 ) -> Result<Option<MergeStats>, String> {
     let n_ds = cfg.inputs.len();
+    let mut snp_readers = Vec::with_capacity(n_ds);
+    let mut line_bufs = vec![Vec::with_capacity(256); n_ds];
+    let mut first_gpos = vec![0.0_f64; n_ds];
 
-    // Pre-scan gpos like C `readsnpdata`: all-zero gpos => gpos = 1e-8*physpos and (sticky) gpos
-    // joins the sort key; cM input (gpos > 100) needs Morgan conversion => Tier 2.
+    // 1. Open .snp files and read ONLY row 0 to validate lockstep alignment immediately.
+    let mut first_id_0: Option<Vec<u8>> = None;
+    for (ds_idx, spec) in cfg.inputs.iter().enumerate() {
+        let sf = File::open(&spec.snp)
+            .map_err(|e| format!("cannot open {}: {e}", spec.snp.display()))?;
+        let mut reader = BufReader::with_capacity(IO_BUF_SIZE, sf);
+        let opt = next_raw_snp(&mut reader, &mut line_bufs[ds_idx], cfg.numchrom)?;
+        let Some(s) = opt else {
+            return Ok(None);
+        };
+        if s.genpos > 100.0 {
+            return Ok(None);
+        }
+        first_gpos[ds_idx] = s.genpos;
+        if ds_idx == 0 {
+            first_id_0 = Some(s.id.to_vec());
+        } else if first_id_0.as_deref() != Some(s.id) {
+            return Ok(None);
+        }
+        snp_readers.push(reader);
+    }
+
+    // 2. Only check all-zero gpos when row 0 actually had gpos <= 0.00001 (0 overhead otherwise!).
     let mut derive_gpos = Vec::with_capacity(n_ds);
     let mut gdis_in_key = Vec::with_capacity(n_ds);
     let mut sticky = false;
-    for spec in &cfg.inputs {
-        let (maxg, over_100, rows) = scan_gpos(&spec.snp)?;
-        if over_100 || rows == 0 {
-            return Ok(None);
-        }
-        let derive = maxg <= 0.00001;
+    for (ds_idx, spec) in cfg.inputs.iter().enumerate() {
+        let derive = if first_gpos[ds_idx] <= 0.00001 {
+            if buf_has_nonzero_gpos(snp_readers[ds_idx].buffer()) {
+                false
+            } else {
+                is_all_zero_gpos(&spec.snp)?
+            }
+        } else {
+            false
+        };
         sticky |= derive;
         derive_gpos.push(derive);
         gdis_in_key.push(sticky);
     }
 
-    let mut snp_readers = Vec::with_capacity(n_ds);
+    // 3. Open .geno readers & output writers.
     let mut geno_readers = Vec::with_capacity(n_ds);
     let mut packed_metas: Vec<Option<PackedHeaderMeta>> = Vec::with_capacity(n_ds);
 
     for (ds_idx, spec) in cfg.inputs.iter().enumerate() {
-        let sf = File::open(&spec.snp)
-            .map_err(|e| format!("cannot open {}: {e}", spec.snp.display()))?;
-        snp_readers.push(BufReader::with_capacity(IO_BUF_SIZE, sf));
-
         let raw_inds = &inds.raw_per_ds[ds_idx];
         let pmeta = read_packed_header(&spec.geno, raw_inds.len())?;
         if let (true, Some(meta)) = (cfg.hashcheck, &pmeta) {
@@ -231,7 +407,6 @@ fn try_tier1_lockstep(
             }
         }
         packed_metas.push(pmeta);
-        // Open without upfront snp hashcheck; we verify xnsnp/xshash at EOF!
         geno_readers.push(GenoReader::open(&spec.geno, raw_inds, None, false)?);
     }
 
@@ -250,7 +425,6 @@ fn try_tier1_lockstep(
         None,
     )?;
 
-    let mut line_bufs = vec![String::new(); n_ds];
     let mut row_counts = vec![0usize; n_ds];
     let mut prev_keys: Vec<(i32, i64, i64)> = vec![(i32::MIN, i64::MIN, i64::MIN); n_ds];
     let mut in_shashes = vec![0i32; n_ds];
@@ -261,39 +435,46 @@ fn try_tier1_lockstep(
 
     let mut scratch_ascii: Vec<u8> = Vec::with_capacity(inds.kept.len());
     let mut flips = vec![false; n_ds];
+    let mut use_prefetched = true;
 
     loop {
-        let mut first_opt: Option<SnpLine> = None;
+        let mut first_opt: Option<Tier1Snp0> = None;
         let mut eof_count = 0usize;
 
         for ds_idx in 0..n_ds {
-            let opt = next_snp_record(
-                &mut snp_readers[ds_idx],
-                &mut line_bufs[ds_idx],
-                cfg.numchrom,
-                &mut row_counts[ds_idx],
-            )?;
+            let opt = if use_prefetched {
+                parse_snp_bytes(&line_bufs[ds_idx], cfg.numchrom)?
+            } else {
+                next_raw_snp(&mut snp_readers[ds_idx], &mut line_bufs[ds_idx], cfg.numchrom)?
+            };
             match opt {
                 None => eof_count += 1,
                 Some(mut s) => {
-                    if derive_gpos[ds_idx] {
-                        s.genpos = 1.0e-8 * s.physpos;
+                    row_counts[ds_idx] += 1;
+                    if s.genpos > 100.0 {
+                        return Ok(None);
                     }
-                    let key = snp_sort_key(&s, gdis_in_key[ds_idx]);
+                    if derive_gpos[ds_idx] {
+                        s.genpos = 1.0e-8 * (s.physpos as f64);
+                    }
+                    let key = snp_sort_key_fields(s.chrom, s.genpos, s.physpos, gdis_in_key[ds_idx]);
                     if key < prev_keys[ds_idx] {
-                        // Unsorted .snp triggers ipsortit in C; fall back to Tier 2
                         return Ok(None);
                     }
                     prev_keys[ds_idx] = key;
-                    if !s.ignore {
-                        in_shashes[ds_idx] = hash_step(in_shashes[ds_idx], s.id.as_bytes());
-                        in_nsnps[ds_idx] += 1;
+                    in_shashes[ds_idx] = hash_step(in_shashes[ds_idx], s.id);
+                    in_nsnps[ds_idx] += 1;
+
+                    if let Some(xc) = cfg.xchrom {
+                        if s.chrom != xc {
+                            s.ignore = true;
+                        }
                     }
 
                     if ds_idx == 0 {
-                        first_opt = Some(s);
+                        first_opt = Some(Tier1Snp0::from_raw(s));
                     } else if let Some(ref mut s1) = first_opt {
-                        if s1.id != s.id {
+                        if s1.id_bytes() != s.id {
                             return Ok(None);
                         }
                         if s.ignore {
@@ -314,12 +495,12 @@ fn try_tier1_lockstep(
                             flips[ds_idx] = code == 2;
                         }
                     } else {
-                        // Earlier reader hit EOF while this one did not
                         return Ok(None);
                     }
                 }
             }
         }
+        use_prefetched = false;
 
         if eof_count == n_ds {
             break;
@@ -330,7 +511,6 @@ fn try_tier1_lockstep(
 
         let s1 = first_opt.expect("all N readers yielded a SNP");
 
-        // Advance all N geno readers by 1 row even when the SNP is dropped.
         if s1.ignore {
             for gr in &mut geno_readers {
                 if gr.next_row()?.is_none() {
@@ -352,7 +532,6 @@ fn try_tier1_lockstep(
                 if let Some(raw) = row.raw_ascii() {
                     scratch_ascii.extend_from_slice(raw);
                 } else {
-                    // 'X' enhanced all-missing line in EIGENSTRAT
                     let nind_ds = match row {
                         GenoRow::AllMissing { nind } => nind,
                         _ => unreachable!(),
@@ -369,22 +548,19 @@ fn try_tier1_lockstep(
                         let row = gr
                             .next_row()?
                             .ok_or_else(|| "unexpected EOF in genotype file".to_string())?;
-                        let flip = flips[ds_idx];
-                        for &(local_idx, gender) in &inds.kept_per_ds[ds_idx] {
-                            let mut g = row.get(local_idx);
-                            if need_x_check {
-                                g = check_x_val(s1.chrom, cfg.numchrom, gender, g, cfg.malexhet);
-                            }
-                            if flip {
-                                g = flip_geno(g, cfg.phasedmode)?;
-                            }
-                            scratch_ascii.push(match g {
-                                0 => b'0',
-                                1 => b'1',
-                                2 => b'2',
-                                _ => b'9',
-                            });
-                        }
+                        emit_row_to_ascii(
+                            &row,
+                            inds.ds_no_ignore[ds_idx],
+                            &inds.kept_per_ds[ds_idx],
+                            &inds.ds_male_positions[ds_idx],
+                            s1.chrom,
+                            cfg.numchrom,
+                            cfg.malexhet,
+                            need_x_check,
+                            flips[ds_idx],
+                            cfg.phasedmode,
+                            &mut scratch_ascii,
+                        )?;
                     }
                     geno_writer.write_ascii_line(&scratch_ascii)?;
                 }
@@ -395,33 +571,39 @@ fn try_tier1_lockstep(
                         let row = gr
                             .next_row()?
                             .ok_or_else(|| "unexpected EOF in genotype file".to_string())?;
-                        let flip = flips[ds_idx];
-                        for &(local_idx, gender) in &inds.kept_per_ds[ds_idx] {
-                            let mut g = row.get(local_idx);
-                            if need_x_check {
-                                g = check_x_val(s1.chrom, cfg.numchrom, gender, g, cfg.malexhet);
-                            }
-                            if flip {
-                                g = flip_geno(g, cfg.phasedmode)?;
-                            }
-                            let byte_idx = out_pos >> 2;
-                            let shift = (3 - (out_pos & 3)) << 1;
-                            row_buf[byte_idx] |= g << shift;
-                            out_pos += 1;
-                        }
+                        emit_row_to_packed(
+                            &row,
+                            inds.ds_no_ignore[ds_idx],
+                            &inds.kept_per_ds[ds_idx],
+                            s1.chrom,
+                            cfg.numchrom,
+                            cfg.malexhet,
+                            need_x_check,
+                            flips[ds_idx],
+                            cfg.phasedmode,
+                            row_buf,
+                            &mut out_pos,
+                        )?;
                     }
                     geno_writer.commit_packed_row()?;
                 }
             }
         }
 
-        write_snp_line(&mut snp_writer, &s1)
-            .map_err(|e| format!("snp write error: {e}"))?;
-        out_shash = hash_step(out_shash, s1.id.as_bytes());
+        write_snp_record(
+            &mut snp_writer,
+            s1.id_bytes(),
+            s1.chrom,
+            s1.chrmode,
+            s1.genpos,
+            s1.physpos,
+            s1.alleles,
+        )
+        .map_err(|e| format!("snp write error: {e}"))?;
+        out_shash = hash_step(out_shash, s1.id_bytes());
         out_nsnps += 1;
     }
 
-    // Verify packed header SNP counts/hashes if hashcheck is enabled
     if cfg.hashcheck {
         for (ds_idx, pmeta) in packed_metas.iter().enumerate() {
             if let Some(meta) = pmeta {
@@ -462,15 +644,33 @@ fn try_tier1_lockstep(
     }))
 }
 
-/// Compact per-SNP metadata for P1 in Tier 2 (avoids heap String allocation per SNP).
+const FLAG_CHRMODE: u8 = 1;
+const FLAG_IGNORE: u8 = 2;
+
+/// Compact 24-byte per-SNP metadata for P1 in Tier 2 (no heap `String` per SNP).
+#[derive(Clone, Copy)]
 struct P1SnpMeta {
-    chrom: i32,
-    chrmode: bool,
     genpos: f64,
-    physpos: f64,
-    alleles: [u8; 2],
-    ignore: bool,
+    physpos: i64,
     input_row: u32,
+    chrom: i16,
+    alleles: [u8; 2],
+    flags: u8,
+}
+
+impl P1SnpMeta {
+    #[inline]
+    fn chrmode(self) -> bool {
+        (self.flags & FLAG_CHRMODE) != 0
+    }
+    #[inline]
+    fn is_ignore(self) -> bool {
+        (self.flags & FLAG_IGNORE) != 0
+    }
+    #[inline]
+    fn set_ignore(&mut self) {
+        self.flags |= FLAG_IGNORE;
+    }
 }
 
 /// Compact 2-bit packed in-memory storage for a non-monotonic dataset (kept SNPs × kept indivs only).
@@ -483,16 +683,17 @@ impl MemPackedGeno {
     fn load(
         reader: &mut GenoReader,
         total_src_snps: usize,
-        src_row_to_out_rank: &[u32], // len = total_src_snps, u32::MAX if unused
+        src_row_to_out_rank: &[u32],
         n_kept_out: usize,
         kept_inds: &[(usize, u8)],
-        chroms: &[i32],
+        chroms: &[i16],
         numchrom: i32,
         malexhet: bool,
         has_males: bool,
     ) -> Result<Self, String> {
         let rlen = ((kept_inds.len() * 2).div_ceil(8)).max(1);
         let mut data = vec![0u8; n_kept_out * rlen];
+        let mask_x = has_males && !malexhet && !reader.is_packed();
 
         for (_src_row, &out_rank) in src_row_to_out_rank.iter().enumerate().take(total_src_snps) {
             if out_rank == u32::MAX {
@@ -503,8 +704,8 @@ impl MemPackedGeno {
                 .next_row()?
                 .ok_or_else(|| "unexpected EOF in genotype file".to_string())?;
             let out_idx = out_rank as usize;
-            let chrom = chroms[out_idx];
-            let need_x = has_males && !malexhet && chrom == numchrom + 1;
+            let chrom = chroms[out_idx] as i32;
+            let need_x = mask_x && chrom == numchrom + 1;
             let base = out_idx * rlen;
             for (k, &(local_idx, gender)) in kept_inds.iter().enumerate() {
                 let mut g = row.get(local_idx);
@@ -518,9 +719,9 @@ impl MemPackedGeno {
     }
 
     #[inline]
-    fn get(&self, out_rank: usize, kept_ind_pos: usize) -> u8 {
-        let b = self.data[out_rank * self.rlen + (kept_ind_pos >> 2)];
-        (b >> ((3 - (kept_ind_pos & 3)) << 1)) & 3
+    fn row_bytes(&self, out_rank: usize) -> &[u8] {
+        let base = out_rank * self.rlen;
+        &self.data[base..base + self.rlen]
     }
 }
 
@@ -536,70 +737,113 @@ enum Tier2Source {
 fn run_tier2_indexed(cfg: &MergeConfig, inds: &PreparedIndivs) -> Result<MergeStats, String> {
     let n_ds = cfg.inputs.len();
     let mut num_snps_input = Vec::with_capacity(n_ds);
+    let mut line_buf = Vec::with_capacity(256);
 
-    // 1. Load P1 SNPs (normalized + sorted identically to C `getsnps`)
-    let mut gdis_in_key = false;
-    let (p1_snps, p1_ordered) = load_snps_full(&cfg.inputs[0].snp, cfg.numchrom, &mut gdis_in_key)?;
-    let n1 = p1_snps.len();
-    num_snps_input.push(n1);
-
-    let mut arena = SnpIdArena::with_capacity(n1);
-    let mut p1_meta = Vec::with_capacity(n1);
+    // 1. Stream P1 .snp directly into (SnpIdArena, Vec<P1SnpMeta>) without Vec<SnpLine>
     let p1_need_hash = cfg.hashcheck && is_packed_file(&cfg.inputs[0].geno)?;
     let mut p1_in_nsnp = 0usize;
     let mut p1_in_shash = 0i32;
 
-    for s in p1_snps {
-        arena.push(s.id.as_bytes());
-        let mut ignore = s.ignore;
-        if p1_need_hash && !s.ignore {
-            p1_in_nsnp += 1;
-            p1_in_shash = hash_step(p1_in_shash, s.id.as_bytes());
-        }
-        if let Some(xc) = cfg.xchrom {
-            if s.chrom != xc {
-                ignore = true;
+    let mut arena = SnpIdArena::with_capacity(1 << 20);
+    let mut p1_meta: Vec<P1SnpMeta> = Vec::with_capacity(1 << 20);
+    let mut maxg_p1 = -9999.0_f64;
+    let mut usecm_p1 = false;
+
+    {
+        let sf = File::open(&cfg.inputs[0].snp)
+            .map_err(|e| format!("cannot open {}: {e}", cfg.inputs[0].snp.display()))?;
+        let mut reader = BufReader::with_capacity(IO_BUF_SIZE, sf);
+        while let Some(s) = next_raw_snp(&mut reader, &mut line_buf, cfg.numchrom)? {
+            let row_idx = p1_meta.len();
+            assert!(row_idx < ROW_MASK as usize, "too many SNPs in dataset 1");
+            if s.genpos > 100.0 {
+                usecm_p1 = true;
             }
+            if s.genpos > maxg_p1 {
+                maxg_p1 = s.genpos;
+            }
+            if p1_need_hash {
+                p1_in_nsnp += 1;
+                p1_in_shash = hash_step(p1_in_shash, s.id);
+            }
+            arena.push(s.id);
+            let mut flags = if s.chrmode { FLAG_CHRMODE } else { 0 };
+            if s.ignore {
+                flags |= FLAG_IGNORE;
+            }
+            p1_meta.push(P1SnpMeta {
+                genpos: s.genpos,
+                physpos: s.physpos,
+                input_row: row_idx as u32,
+                chrom: s.chrom as i16,
+                alleles: s.alleles,
+                flags,
+            });
         }
-        p1_meta.push(P1SnpMeta {
-            chrom: s.chrom,
-            chrmode: s.chrmode,
-            genpos: s.genpos,
-            physpos: s.physpos,
-            alleles: s.alleles,
-            ignore,
-            input_row: s.input_row as u32,
-        });
     }
 
-    let id_index = IdIndex::build(&arena);
+    if p1_meta.is_empty() {
+        return Err(format!("no snps found: {}", cfg.inputs[0].snp.display()));
+    }
+    let n1 = p1_meta.len();
+    num_snps_input.push(n1);
 
-    // match_rows[k][p1_idx] = src_row in dataset k (for k >= 1), u32::MAX if absent
-    let mut match_rows: Vec<Vec<u32>> = (0..n_ds)
-        .map(|k| {
-            if k == 0 {
-                Vec::new()
-            } else {
-                vec![u32::MAX; n1]
+    let mut gdis_in_key = false;
+    if maxg_p1 <= 0.00001 {
+        gdis_in_key = true;
+        for m in &mut p1_meta {
+            m.genpos = 1.0e-8 * (m.physpos as f64);
+        }
+    } else if usecm_p1 {
+        for m in &mut p1_meta {
+            m.genpos /= 100.0;
+        }
+    }
+
+    // Check P1 sorted order in-place; allocate & permute only if unsorted.
+    let mut prev_p1 = (i32::MIN, i64::MIN, i64::MIN);
+    let mut p1_ordered = true;
+    for m in &p1_meta {
+        let k = snp_sort_key_fields(m.chrom as i32, m.genpos, m.physpos, gdis_in_key);
+        if k < prev_p1 {
+            p1_ordered = false;
+            break;
+        }
+        prev_p1 = k;
+    }
+
+    if !p1_ordered {
+        let mut order: Vec<u32> = (0..n1 as u32).collect();
+        order.sort_by_key(|&i| {
+            let m = &p1_meta[i as usize];
+            snp_sort_key_fields(m.chrom as i32, m.genpos, m.physpos, gdis_in_key)
+        });
+        arena = arena.reorder(&order);
+        let mut sorted_meta = Vec::with_capacity(n1);
+        for &i in &order {
+            sorted_meta.push(p1_meta[i as usize]);
+        }
+        p1_meta = sorted_meta;
+    }
+
+    if let Some(xc) = cfg.xchrom {
+        for m in &mut p1_meta {
+            if m.chrom as i32 != xc {
+                m.set_ignore();
             }
-        })
-        .collect();
-    // flip_flags[k][p1_idx] = true if dataset k must flip alleles at p1_idx
-    let mut flip_flags: Vec<Vec<bool>> = (0..n_ds)
-        .map(|k| {
-            if k == 0 {
-                Vec::new()
-            } else {
-                vec![false; n1]
-            }
-        })
+        }
+    }
+
+    // Lazy hash index + packed match_u32 (bit 31 = flip, bits 0..30 = src_row, u32::MAX = absent).
+    let mut id_index: Option<IdIndex> = None;
+    let mut match_u32: Vec<Vec<u32>> = (0..n_ds)
+        .map(|k| if k == 0 { Vec::new() } else { vec![u32::MAX; n1] })
         .collect();
 
     let mut hist = MatchHistogram::default();
     let mut ds_total_snps: Vec<usize> = Vec::with_capacity(n_ds);
     ds_total_snps.push(n1);
     let mut ds_snp_ordered: Vec<bool> = vec![p1_ordered];
-    // For packed hashcheck on k >= 1, keep raw input SNP IDs only if packed + hashcheck
     let mut ds_hash_expected: Vec<Option<(usize, i32)>> = vec![
         if p1_need_hash {
             Some((p1_in_nsnp, p1_in_shash))
@@ -608,56 +852,140 @@ fn run_tier2_indexed(cfg: &MergeConfig, inds: &PreparedIndivs) -> Result<MergeSt
         },
     ];
 
-    // 2. Match datasets 1..N against P1
+    // 2. Stream datasets 1..N .snp directly against P1 (zero Vec<SnpLine>)
     for ds_idx in 1..n_ds {
-        let (snps_k, ordered_k) =
-            load_snps_full(&cfg.inputs[ds_idx].snp, cfg.numchrom, &mut gdis_in_key)?;
-        let nk = snps_k.len();
-        num_snps_input.push(nk);
-        ds_total_snps.push(nk);
-        ds_snp_ordered.push(ordered_k);
-
         let need_hash = cfg.hashcheck && is_packed_file(&cfg.inputs[ds_idx].geno)?;
         let mut k_in_nsnp = 0usize;
         let mut k_in_shash = 0i32;
 
-        for sk in snps_k {
-            if need_hash && !sk.ignore {
-                k_in_nsnp += 1;
-                k_in_shash = hash_step(k_in_shash, sk.id.as_bytes());
+        let mut nk = 0usize;
+        let mut maxg_k = -9999.0_f64;
+        let mut usecm_k = false;
+        let mut prev_no_g = (i32::MIN, i64::MIN, i64::MIN);
+        let mut prev_raw_g = (i32::MIN, i64::MIN, i64::MIN);
+        let mut prev_cm_g = (i32::MIN, i64::MIN, i64::MIN);
+        let mut prev_der_g = (i32::MIN, i64::MIN, i64::MIN);
+        let (mut ord_no_g, mut ord_raw_g, mut ord_cm_g, mut ord_der_g) = (true, true, true, true);
+        let mut cursor = 0usize;
+
+        let sf = File::open(&cfg.inputs[ds_idx].snp)
+            .map_err(|e| format!("cannot open {}: {e}", cfg.inputs[ds_idx].snp.display()))?;
+        let mut reader = BufReader::with_capacity(IO_BUF_SIZE, sf);
+
+        while let Some(s) = next_raw_snp(&mut reader, &mut line_buf, cfg.numchrom)? {
+            let row_idx = nk;
+            assert!(row_idx < ROW_MASK as usize, "too many SNPs in dataset");
+            nk += 1;
+
+            if s.genpos > 100.0 {
+                usecm_k = true;
             }
-            if sk.ignore {
+            if s.genpos > maxg_k {
+                maxg_k = s.genpos;
+            }
+
+            if ord_no_g {
+                let k0 = (s.chrom, 0, s.physpos);
+                if k0 < prev_no_g {
+                    ord_no_g = false;
+                }
+                prev_no_g = k0;
+            }
+            if ord_raw_g {
+                let k1 = (s.chrom, nnint(s.genpos * GDISMUL), s.physpos);
+                if k1 < prev_raw_g {
+                    ord_raw_g = false;
+                }
+                prev_raw_g = k1;
+            }
+            if ord_cm_g {
+                let k2 = (s.chrom, nnint((s.genpos / 100.0) * GDISMUL), s.physpos);
+                if k2 < prev_cm_g {
+                    ord_cm_g = false;
+                }
+                prev_cm_g = k2;
+            }
+            if ord_der_g {
+                let k3 = (
+                    s.chrom,
+                    nnint((1.0e-8 * (s.physpos as f64)) * GDISMUL),
+                    s.physpos,
+                );
+                if k3 < prev_der_g {
+                    ord_der_g = false;
+                }
+                prev_der_g = k3;
+            }
+
+            if need_hash {
+                k_in_nsnp += 1;
+                k_in_shash = hash_step(k_in_shash, s.id);
+            }
+            if s.ignore {
                 continue;
             }
             if let Some(xc) = cfg.xchrom {
-                if sk.chrom != xc {
+                if s.chrom != xc {
                     continue;
                 }
             }
-            if let Some(p1_idx) = id_index.find(&arena, sk.id.as_bytes()) {
+
+            let p1_opt = if let Some(idx) = arena.find_near(&mut cursor, s.id) {
+                Some(idx)
+            } else {
+                let tbl = id_index.get_or_insert_with(|| IdIndex::build(&arena));
+                let res = tbl.find(&arena, s.id);
+                if let Some(idx) = res {
+                    cursor = idx + 1;
+                }
+                res
+            };
+
+            if let Some(p1_idx) = p1_opt {
+                if ds_idx >= 2 && match_u32[ds_idx - 1][p1_idx] == u32::MAX {
+                    continue;
+                }
                 let m1 = &mut p1_meta[p1_idx];
-                if m1.ignore {
+                if m1.is_ignore() {
                     continue;
                 }
                 let code = checkmatch(
                     &mut m1.alleles,
-                    sk.alleles,
+                    s.alleles,
                     cfg.docheck,
                     cfg.strandcheck,
                     cfg.polarmode,
                 );
                 hist.record(code);
                 if code == 1 {
-                    match_rows[ds_idx][p1_idx] = sk.input_row as u32;
-                    flip_flags[ds_idx][p1_idx] = false;
+                    match_u32[ds_idx][p1_idx] = row_idx as u32;
                 } else if code == 2 {
-                    match_rows[ds_idx][p1_idx] = sk.input_row as u32;
-                    flip_flags[ds_idx][p1_idx] = true;
+                    match_u32[ds_idx][p1_idx] = (row_idx as u32) | FLIP_BIT;
                 } else {
-                    m1.ignore = true;
+                    m1.set_ignore();
                 }
             }
         }
+
+        if nk == 0 {
+            return Err(format!("no snps found: {}", cfg.inputs[ds_idx].snp.display()));
+        }
+        if maxg_k <= 0.00001 {
+            gdis_in_key = true;
+        }
+        let ordered_k = if !gdis_in_key {
+            ord_no_g
+        } else if maxg_k <= 0.00001 {
+            ord_der_g
+        } else if usecm_k {
+            ord_cm_g
+        } else {
+            ord_raw_g
+        };
+
+        num_snps_input.push(nk);
+        ds_total_snps.push(nk);
+        ds_snp_ordered.push(ordered_k);
         ds_hash_expected.push(if need_hash {
             Some((k_in_nsnp, k_in_shash))
         } else {
@@ -667,63 +995,76 @@ fn run_tier2_indexed(cfg: &MergeConfig, inds: &PreparedIndivs) -> Result<MergeSt
 
     drop(id_index);
 
-    // 3. Collect kept output SNPs (where P1 not ignored AND present in all k >= 1)
-    let mut kept_p1_indices = Vec::new();
+    // 3. Collect kept output SNPs (P1 not ignored AND present in all k >= 1)
+    let mut kept_p1_indices: Vec<u32> = Vec::new();
     for p1_idx in 0..n1 {
-        if p1_meta[p1_idx].ignore {
+        if p1_meta[p1_idx].is_ignore() {
             continue;
         }
-        if (1..n_ds).all(|k| match_rows[k][p1_idx] != u32::MAX) {
-            kept_p1_indices.push(p1_idx);
+        if (1..n_ds).all(|k| match_u32[k][p1_idx] != u32::MAX) {
+            kept_p1_indices.push(p1_idx as u32);
         }
     }
 
     let n_kept = kept_p1_indices.len();
 
-    // 4. Write .snp & compute output shash
+    // 4. Write .snp & compute output shash, extracting compact kept arrays before freeing P1 arena/meta
     let mut out_shash = 0i32;
+    let mut kept_p1_rows: Vec<u32> = Vec::with_capacity(n_kept);
+    let mut kept_chroms: Vec<i16> = Vec::with_capacity(n_kept);
     {
         let snp_file = File::create(&cfg.snp_out)
             .map_err(|e| format!("cannot create {}: {e}", cfg.snp_out.display()))?;
         let mut snp_w = BufWriter::with_capacity(IO_BUF_SIZE, snp_file);
-        for &p1_idx in &kept_p1_indices {
-            let m = &p1_meta[p1_idx];
-            let id_str = std::str::from_utf8(arena.get(p1_idx))
-                .map_err(|_| "invalid UTF-8 in SNP ID".to_string())?;
-            let sl = SnpLine {
-                id: id_str.to_string(),
-                chrom: m.chrom,
-                chrmode: m.chrmode,
-                genpos: m.genpos,
-                physpos: m.physpos,
-                alleles: m.alleles,
-                ignore: false,
-                input_row: m.input_row as usize,
-            };
-            write_snp_line(&mut snp_w, &sl).map_err(|e| format!("snp write error: {e}"))?;
-            out_shash = hash_step(out_shash, arena.get(p1_idx));
+        for &p1_u32 in &kept_p1_indices {
+            let p1_idx = p1_u32 as usize;
+            let m = p1_meta[p1_idx];
+            let id_bytes = arena.get(p1_idx);
+            write_snp_record(
+                &mut snp_w,
+                id_bytes,
+                m.chrom as i32,
+                m.chrmode(),
+                m.genpos,
+                m.physpos,
+                m.alleles,
+            )
+            .map_err(|e| format!("snp write error: {e}"))?;
+            out_shash = hash_step(out_shash, id_bytes);
+            kept_p1_rows.push(m.input_row);
+            kept_chroms.push(m.chrom);
         }
         snp_w.flush().map_err(|e| format!("snp flush error: {e}"))?;
     }
 
+    drop(arena);
+    drop(p1_meta);
+
     // 5. Open / load each dataset's .geno (stream monotonic datasets, pack non-monotonic ones)
-    let kept_chroms: Vec<i32> = kept_p1_indices.iter().map(|&i| p1_meta[i].chrom).collect();
     let mut sources: Vec<Tier2Source> = Vec::with_capacity(n_ds);
 
     for ds_idx in 0..n_ds {
         let mut is_mono = true;
         let mut prev: i64 = -1;
-        for &p1_idx in &kept_p1_indices {
-            let r = if ds_idx == 0 {
-                p1_meta[p1_idx].input_row
-            } else {
-                match_rows[ds_idx][p1_idx]
-            } as i64;
-            if r <= prev {
-                is_mono = false;
-                break;
+        if ds_idx == 0 {
+            for &r in &kept_p1_rows {
+                let ri = r as i64;
+                if ri <= prev {
+                    is_mono = false;
+                    break;
+                }
+                prev = ri;
             }
-            prev = r;
+        } else {
+            let mvec = &match_u32[ds_idx];
+            for &p1_u32 in &kept_p1_indices {
+                let ri = (mvec[p1_u32 as usize] & ROW_MASK) as i64;
+                if ri <= prev {
+                    is_mono = false;
+                    break;
+                }
+                prev = ri;
+            }
         }
 
         let mut reader = GenoReader::open(
@@ -734,7 +1075,6 @@ fn run_tier2_indexed(cfg: &MergeConfig, inds: &PreparedIndivs) -> Result<MergeSt
         )?;
 
         if reader.is_packed() && !ds_snp_ordered[ds_idx] {
-            // Note: AdmixTools `inpack` fails with failorder() if pordercheck && !snpordered
             return Err(format!(
                 "packed input .snp is not ordered: {}",
                 cfg.inputs[ds_idx].snp.display()
@@ -749,13 +1089,16 @@ fn run_tier2_indexed(cfg: &MergeConfig, inds: &PreparedIndivs) -> Result<MergeSt
         } else {
             let total = ds_total_snps[ds_idx];
             let mut src_to_out = vec![u32::MAX; total];
-            for (out_rank, &p1_idx) in kept_p1_indices.iter().enumerate() {
-                let r = if ds_idx == 0 {
-                    p1_meta[p1_idx].input_row as usize
-                } else {
-                    match_rows[ds_idx][p1_idx] as usize
-                };
-                src_to_out[r] = out_rank as u32;
+            if ds_idx == 0 {
+                for (out_rank, &r) in kept_p1_rows.iter().enumerate() {
+                    src_to_out[r as usize] = out_rank as u32;
+                }
+            } else {
+                let mvec = &match_u32[ds_idx];
+                for (out_rank, &p1_u32) in kept_p1_indices.iter().enumerate() {
+                    let r = (mvec[p1_u32 as usize] & ROW_MASK) as usize;
+                    src_to_out[r] = out_rank as u32;
+                }
             }
             let mem = MemPackedGeno::load(
                 &mut reader,
@@ -788,60 +1131,65 @@ fn run_tier2_indexed(cfg: &MergeConfig, inds: &PreparedIndivs) -> Result<MergeSt
 
     let mut scratch_ascii = Vec::with_capacity(inds.kept.len());
 
-    for (out_rank, &p1_idx) in kept_p1_indices.iter().enumerate() {
-        let chrom = p1_meta[p1_idx].chrom;
+    for (out_rank, &p1_u32) in kept_p1_indices.iter().enumerate() {
+        let p1_idx = p1_u32 as usize;
+        let chrom = kept_chroms[out_rank] as i32;
         let need_x = inds.has_males && !cfg.malexhet && chrom == cfg.numchrom + 1;
 
         match cfg.format {
             OutputFormat::Eigenstrat => {
                 scratch_ascii.clear();
                 for ds_idx in 0..n_ds {
-                    let flip = ds_idx > 0 && flip_flags[ds_idx][p1_idx];
+                    let (target, flip) = if ds_idx == 0 {
+                        (kept_p1_rows[out_rank] as usize, false)
+                    } else {
+                        let packed = match_u32[ds_idx][p1_idx];
+                        ((packed & ROW_MASK) as usize, (packed & FLIP_BIT) != 0)
+                    };
                     match &mut sources[ds_idx] {
                         Tier2Source::Stream {
                             reader,
                             cur_src_row,
                         } => {
-                            let target = if ds_idx == 0 {
-                                p1_meta[p1_idx].input_row as usize
-                            } else {
-                                match_rows[ds_idx][p1_idx] as usize
-                            };
                             let delta = target - *cur_src_row;
                             reader.skip_rows(delta)?;
                             let row = reader
                                 .next_row()?
                                 .ok_or_else(|| "unexpected EOF in genotype file".to_string())?;
                             *cur_src_row = target + 1;
-                            for &(local_idx, gender) in &inds.kept_per_ds[ds_idx] {
-                                let mut g = row.get(local_idx);
-                                if need_x {
-                                    g = check_x_val(chrom, cfg.numchrom, gender, g, cfg.malexhet);
-                                }
-                                if flip {
-                                    g = flip_geno(g, cfg.phasedmode)?;
-                                }
-                                scratch_ascii.push(match g {
-                                    0 => b'0',
-                                    1 => b'1',
-                                    2 => b'2',
-                                    _ => b'9',
-                                });
-                            }
+                            emit_row_to_ascii(
+                                &row,
+                                inds.ds_no_ignore[ds_idx],
+                                &inds.kept_per_ds[ds_idx],
+                                &inds.ds_male_positions[ds_idx],
+                                chrom,
+                                cfg.numchrom,
+                                cfg.malexhet,
+                                need_x,
+                                flip,
+                                cfg.phasedmode,
+                                &mut scratch_ascii,
+                            )?;
                         }
                         Tier2Source::Memory(mem) => {
-                            for k in 0..inds.kept_per_ds[ds_idx].len() {
-                                let mut g = mem.get(out_rank, k);
-                                if flip {
-                                    g = flip_geno(g, cfg.phasedmode)?;
-                                }
-                                scratch_ascii.push(match g {
-                                    0 => b'0',
-                                    1 => b'1',
-                                    2 => b'2',
-                                    _ => b'9',
-                                });
-                            }
+                            let nind_ds = inds.kept_per_ds[ds_idx].len();
+                            let row = GenoRow::Packed {
+                                bytes: mem.row_bytes(out_rank),
+                                nind: nind_ds,
+                            };
+                            emit_row_to_ascii(
+                                &row,
+                                true,
+                                &inds.kept_per_ds[ds_idx],
+                                &inds.ds_male_positions[ds_idx],
+                                chrom,
+                                cfg.numchrom,
+                                cfg.malexhet,
+                                false, // check_x_val already applied in MemPackedGeno::load
+                                flip,
+                                cfg.phasedmode,
+                                &mut scratch_ascii,
+                            )?;
                         }
                     }
                 }
@@ -851,44 +1199,56 @@ fn run_tier2_indexed(cfg: &MergeConfig, inds: &PreparedIndivs) -> Result<MergeSt
                 let row_buf = geno_writer.clear_packed_row();
                 let mut out_pos = 0usize;
                 for ds_idx in 0..n_ds {
-                    let flip = ds_idx > 0 && flip_flags[ds_idx][p1_idx];
+                    let (target, flip) = if ds_idx == 0 {
+                        (kept_p1_rows[out_rank] as usize, false)
+                    } else {
+                        let packed = match_u32[ds_idx][p1_idx];
+                        ((packed & ROW_MASK) as usize, (packed & FLIP_BIT) != 0)
+                    };
                     match &mut sources[ds_idx] {
                         Tier2Source::Stream {
                             reader,
                             cur_src_row,
                         } => {
-                            let target = if ds_idx == 0 {
-                                p1_meta[p1_idx].input_row as usize
-                            } else {
-                                match_rows[ds_idx][p1_idx] as usize
-                            };
                             let delta = target - *cur_src_row;
                             reader.skip_rows(delta)?;
                             let row = reader
                                 .next_row()?
                                 .ok_or_else(|| "unexpected EOF in genotype file".to_string())?;
                             *cur_src_row = target + 1;
-                            for &(local_idx, gender) in &inds.kept_per_ds[ds_idx] {
-                                let mut g = row.get(local_idx);
-                                if need_x {
-                                    g = check_x_val(chrom, cfg.numchrom, gender, g, cfg.malexhet);
-                                }
-                                if flip {
-                                    g = flip_geno(g, cfg.phasedmode)?;
-                                }
-                                row_buf[out_pos >> 2] |= g << ((3 - (out_pos & 3)) << 1);
-                                out_pos += 1;
-                            }
+                            emit_row_to_packed(
+                                &row,
+                                inds.ds_no_ignore[ds_idx],
+                                &inds.kept_per_ds[ds_idx],
+                                chrom,
+                                cfg.numchrom,
+                                cfg.malexhet,
+                                need_x,
+                                flip,
+                                cfg.phasedmode,
+                                row_buf,
+                                &mut out_pos,
+                            )?;
                         }
                         Tier2Source::Memory(mem) => {
-                            for k in 0..inds.kept_per_ds[ds_idx].len() {
-                                let mut g = mem.get(out_rank, k);
-                                if flip {
-                                    g = flip_geno(g, cfg.phasedmode)?;
-                                }
-                                row_buf[out_pos >> 2] |= g << ((3 - (out_pos & 3)) << 1);
-                                out_pos += 1;
-                            }
+                            let nind_ds = inds.kept_per_ds[ds_idx].len();
+                            let row = GenoRow::Packed {
+                                bytes: mem.row_bytes(out_rank),
+                                nind: nind_ds,
+                            };
+                            emit_row_to_packed(
+                                &row,
+                                true,
+                                &inds.kept_per_ds[ds_idx],
+                                chrom,
+                                cfg.numchrom,
+                                cfg.malexhet,
+                                false, // check_x_val already applied in MemPackedGeno::load
+                                flip,
+                                cfg.phasedmode,
+                                row_buf,
+                                &mut out_pos,
+                            )?;
                         }
                     }
                 }

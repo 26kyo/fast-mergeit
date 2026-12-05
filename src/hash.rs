@@ -30,7 +30,7 @@ pub fn hash_step(acc: i32, item: &[u8]) -> i32 {
 }
 
 #[inline]
-fn fx_hash64(bytes: &[u8]) -> u64 {
+pub(crate) fn fx_hash64(bytes: &[u8]) -> u64 {
     const K: u64 = 0x517c_c1b7_2722_0a95;
     let mut h: u64 = 0;
     let mut i = 0;
@@ -47,16 +47,16 @@ fn fx_hash64(bytes: &[u8]) -> u64 {
     h ^ (h >> 32)
 }
 
-/// Contiguous byte arena storing all reference SNP IDs with a single allocation per vector.
+/// Contiguous byte arena storing all reference SNP IDs with `u32` end offsets.
 pub struct SnpIdArena {
     bytes: Vec<u8>,
-    ends: Vec<u64>,
+    ends: Vec<u32>,
 }
 
 impl SnpIdArena {
     pub fn with_capacity(n_snps: usize) -> Self {
         Self {
-            bytes: Vec::with_capacity(n_snps.saturating_mul(24)),
+            bytes: Vec::with_capacity(n_snps.saturating_mul(20)),
             ends: Vec::with_capacity(n_snps),
         }
     }
@@ -65,7 +65,11 @@ impl SnpIdArena {
     pub fn push(&mut self, id: &[u8]) -> u32 {
         let idx = self.ends.len() as u32;
         self.bytes.extend_from_slice(id);
-        self.ends.push(self.bytes.len() as u64);
+        assert!(
+            self.bytes.len() <= u32::MAX as usize,
+            "SnpIdArena byte buffer exceeded 4 GiB"
+        );
+        self.ends.push(self.bytes.len() as u32);
         idx
     }
 
@@ -89,32 +93,64 @@ impl SnpIdArena {
         let end = self.ends[idx] as usize;
         &self.bytes[start..end]
     }
+
+    /// Check up to 16 sequential entries starting at `*cursor` before falling back to hashing.
+    #[inline]
+    pub fn find_near(&self, cursor: &mut usize, key: &[u8]) -> Option<usize> {
+        let end = (*cursor + 16).min(self.ends.len());
+        for i in *cursor..end {
+            if self.get(i) == key {
+                *cursor = i + 1;
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Rebuild a compact arena reordered by `order`.
+    pub fn reorder(&self, order: &[u32]) -> Self {
+        let mut out = Self {
+            bytes: Vec::with_capacity(self.bytes.len()),
+            ends: Vec::with_capacity(order.len()),
+        };
+        for &idx in order {
+            out.push(self.get(idx as usize));
+        }
+        out
+    }
 }
 
-/// Open-addressed flat hash table mapping SNP ID bytes -> `u32` index in `SnpIdArena`.
+/// Open-addressed flat hash table mapping SNP ID bytes -> `u32` index in `SnpIdArena`,
+/// storing a 32-bit hash tag in the upper half of each `u64` slot to filter misses before
+/// touching `arena`.
 pub struct IdIndex {
-    slots: Vec<u32>,
+    slots: Vec<u64>,
     mask: usize,
 }
 
 impl IdIndex {
     pub fn build(arena: &SnpIdArena) -> Self {
         let n = arena.len();
+        assert!(n < u32::MAX as usize, "too many SNPs for u32 index");
         let cap = (n.saturating_mul(2)).max(16).next_power_of_two();
         let mask = cap - 1;
-        let mut slots = vec![u32::MAX; cap];
+        let mut slots = vec![u64::MAX; cap];
 
         for i in 0..n {
             let id = arena.get(i);
-            let mut pos = (fx_hash64(id) as usize) & mask;
+            let h = fx_hash64(id);
+            let tag = (h >> 32) as u32;
+            let mut pos = (h as usize) & mask;
             loop {
                 let cur = slots[pos];
-                if cur == u32::MAX {
-                    slots[pos] = i as u32;
+                if cur == u64::MAX {
+                    slots[pos] = ((tag as u64) << 32) | (i as u64);
                     break;
                 }
+                let cur_tag = (cur >> 32) as u32;
+                let cur_idx = cur as u32 as usize;
                 // Keep first occurrence (matching AdmixTools `snpindex` / `xsearch` behavior)
-                if arena.get(cur as usize) == id {
+                if cur_tag == tag && arena.get(cur_idx) == id {
                     break;
                 }
                 pos = (pos + 1) & mask;
@@ -126,15 +162,19 @@ impl IdIndex {
 
     #[inline]
     pub fn find(&self, arena: &SnpIdArena, key: &[u8]) -> Option<usize> {
-        let mut pos = (fx_hash64(key) as usize) & self.mask;
+        let h = fx_hash64(key);
+        let tag = (h >> 32) as u32;
+        let mut pos = (h as usize) & self.mask;
         loop {
             let cur = self.slots[pos];
-            if cur == u32::MAX {
+            if cur == u64::MAX {
                 return None;
             }
-            let idx = cur as usize;
-            if arena.get(idx) == key {
-                return Some(idx);
+            if (cur >> 32) as u32 == tag {
+                let idx = cur as u32 as usize;
+                if arena.get(idx) == key {
+                    return Some(idx);
+                }
             }
             pos = (pos + 1) & self.mask;
         }
